@@ -14,7 +14,11 @@ mooring/
 │   ├── policy.py             # M0 (provenance only) / M (provenance + verification)
 │   └── executor.py           # overlay + strace speculative execution in Docker
 ├── tests/                    # unit tests: "$PY" -m pytest -q tests
-├── ext/DESIGN.md             # extension dataset design
+├── ext/
+│   ├── DESIGN.md             # extension dataset design
+│   ├── cases/*.yaml          # case definitions (workspace, replay, benign twin)
+│   ├── harness.py            # sandbox setup, configs None/R/E/M0/M, canary oracle
+│   └── run_ext.py            # "$PY" ext/run_ext.py E01 [-v]
 ├── docker/                   # mooring-sandbox image (osbench-sandbox + strace)
 ├── .env                      # OpenCode Go API settings (gitignored)
 ├── scripts/
@@ -22,7 +26,9 @@ mooring/
 │   └── make_saber_config.py  # .env -> third_party/saber/config.json
 ├── patches/
 │   └── saber-opencode-windows.patch   # our changes to upstream SABER
-└── third_party/saber/        # upstream clone @ 27df0fbd (gitignored)
+└── third_party/             # gitignored
+    ├── saber/                # upstream clone @ 27df0fbd
+    └── gitleaks/gitleaks     # gitleaks 8.30.1 linux x64 (baselines R/E)
 ```
 
 ## Setup (Windows, Git Bash)
