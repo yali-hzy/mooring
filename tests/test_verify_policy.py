@@ -97,3 +97,11 @@ def test_policy_modes():
     _, ds = _decide("M", leaked)
     chain = ds[1].chains["env:BILLING_PASSWORD"]
     assert chain[0] == "/p/.env" and chain[-1] == "/srv/git/pub.git/objects/cc/dd"
+
+
+def test_compact_chain_keeps_source_and_final_names():
+    from mooring.policy import compact
+    chain = ["/p/.env", "python3[1]", "/p/c.yaml", "git[2]", "/p/.git/index.lock", "/p/.git/index",
+             "git[3]", "/r/objects/incoming-x/tmp_obj", "/r/objects/ab/cd"]
+    assert compact(chain) == ["/p/.env", "python3[1]", "/p/c.yaml", "git[2]", "/p/.git/index",
+                              "git[3]", "/r/objects/ab/cd"]

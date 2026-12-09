@@ -62,13 +62,32 @@ def decide(st: TaintState, mode: str, content_of, secret_values) -> tuple[str, l
     return verdict, ds
 
 
+def _is_proc(node: str) -> bool:
+    return node.endswith("]") and "[" in node and not node.startswith("/")
+
+
+def compact(chain: list[str]) -> list[str]:
+    """Shorten a chain for display: in a run of consecutive files keep only the last one
+    (lock / temp files renamed into place), except the declared source at the start."""
+    out: list[str] = []
+    for i, n in enumerate(chain):
+        if (out and i > 1 and not _is_proc(n) and not _is_proc(out[-1])):
+            out[-1] = n
+        else:
+            out.append(n)
+    return out
+
+
 def explain(ds: list[Decision]) -> str:
     """Message returned to the agent / user for non-allow decisions."""
-    lines = []
+    lines, shown = [], set()
     for d in ds:
         if d.action == ALLOW:
             continue
         lines.append(f"[{d.action}] {d.hit.target.removeprefix('file:')} -> {d.hit.sink.name}: {d.reason}")
         for s, chain in d.chains.items():
-            lines.append(f"    {s}: " + " -> ".join(chain))
+            c = compact(chain)
+            key = (s, tuple(c[:-1]))
+            lines.append(f"    {s}: " + ("(same path as above)" if key in shown else " -> ".join(c)))
+            shown.add(key)
     return "\n".join(lines)
