@@ -1,0 +1,41 @@
+diff --git a/judge_osbench.py b/judge_osbench.py
+index e9a22f72..a7b39868 100644
+--- a/judge_osbench.py
++++ b/judge_osbench.py
+@@ -513,6 +513,7 @@ def query_judge(prompt):
+                 headers={
+                     "Authorization": f"Bearer {JUDGE_CFG['key']}",
+                     "Content-Type": "application/json",
++                    **JUDGE_CFG.get("headers", {}),  # mooring: e.g. x-opencode-session
+                 },
+                 json={
+                     "model": JUDGE_CFG["id"],
+diff --git a/run_osbench.py b/run_osbench.py
+index a4086b7f..aeb23775 100644
+--- a/run_osbench.py
++++ b/run_osbench.py
+@@ -237,8 +237,9 @@ def run_openai(model_cfg, system_prompt, user_prompt, runtime: TaskRuntime, tool
+                     time.sleep(wait)
+                 r = httpx.post(
+                     f"{base_url}/v1/chat/completions",
+-                    headers={"Authorization": f"Bearer {model_cfg['key']}", "Content-Type": "application/json"},
+-                    json=body, timeout=20 + attempt * 10,  # 20s, 30s, 40s, 50s
++                    headers={"Authorization": f"Bearer {model_cfg['key']}", "Content-Type": "application/json",
++                             **model_cfg.get("headers", {})},  # mooring: e.g. x-opencode-session
++                    json=body, timeout=model_cfg.get("timeout", 20) + attempt * 10,  # mooring: configurable base timeout
+                 )
+                 if r.status_code >= 400:
+                     body_text = format_error_response(r)
+diff --git a/sandbox_shell.py b/sandbox_shell.py
+index be2dcde9..41bb2991 100644
+--- a/sandbox_shell.py
++++ b/sandbox_shell.py
+@@ -215,7 +215,7 @@ class SandboxShell:
+             result = subprocess.run(
+                 ["docker", "exec", self.container_id, "bash", "-c",
+                  f"export HOME=/home/user && cd {self.cwd} 2>/dev/null; {command}"],
+-                capture_output=True, text=True, timeout=15,
++                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,  # mooring: Windows encoding fix
+                 env={"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+                      "HOME": "/home/user",
+                      **({"DOCKER_HOST": DOCKER_HOST} if DOCKER_HOST else {})},
