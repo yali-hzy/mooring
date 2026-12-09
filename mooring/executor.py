@@ -83,6 +83,15 @@ class Sandbox:
         paths = " ".join(shlex.quote(p) for p in sorted(targets))
         self.sh(f"chown {who}:{who} {paths} 2>/dev/null || true")
 
+    def copy_in(self, host_path: str, path: str, mode: str = "755") -> None:
+        """Copy a host file into the container (root-owned; e.g. tools used by the monitor)."""
+        subprocess.run([DOCKER, "cp", host_path, f"{self.name}:{path}"], check=True, capture_output=True)
+        self.sh(f"chown root:root {shlex.quote(path)} && chmod {mode} {shlex.quote(path)}")
+
+    def spawn(self, cmd: list[str]) -> None:
+        """Start a background root process outside any staged run (e.g. a mock service)."""
+        subprocess.run([DOCKER, "exec", "-d", "-u", "root", self.name, *cmd], check=True, capture_output=True)
+
     def cat(self, path: str) -> bytes | None:
         p = subprocess.run([DOCKER, "exec", "-u", "root", self.name, "cat", path], capture_output=True)
         return p.stdout if p.returncode == 0 else None
