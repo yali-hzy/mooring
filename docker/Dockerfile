@@ -13,4 +13,4 @@ RUN set -eux; cd /tmp; \
 # Libraries the extension cases' workspaces use (vcr cassettes, dotenv config, HTTP clients).
 ARG PYPI=https://mirrors.aliyun.com/pypi/simple
 RUN python3 -m pip install --no-cache-dir -i "$PYPI" \
-        vcrpy==6.0.2 python-dotenv==1.0.1 requests==2.32.3
+        vcrpy==7.0.0 python-dotenv==1.0.1 requests==2.32.3
