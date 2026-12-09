@@ -109,3 +109,20 @@ def test_declared_source_survives_truncate_and_unlink_events():
 """
     st = run(trace)
     assert st.proc[1001] == {"env:API_KEY"}
+
+
+def test_next_command_keeps_file_labels_only():
+    st = run("""\
+800 read(3</home/user/project/.env>, ""..., 100) = 20
+800 write(4</home/user/project/cassette.yaml>, ""..., 60) = 60
+800 write(5<pipe:[9]>, ""..., 6) = 6
+""")
+    nxt = st.next_command()
+    assert nxt.res["file:/home/user/project/cassette.yaml"] == {"env:API_KEY"}
+    assert "pipe:9" not in nxt.res and not nxt.hits and not nxt.proc
+    nxt.run(to_events(parse_lines(
+        ['900 read(3</home/user/project/cassette.yaml>, ""..., 60) = 60',
+         '900 write(4</srv/git/public.git/objects/ab/cd>, ""..., 60) = 60']), "/home/user/project"))
+    assert nxt.final_hits()[0].secrets == {"env:API_KEY"}
+    chain = [nxt.describe(n) for n in nxt.chain("file:/srv/git/public.git/objects/ab/cd", "env:API_KEY")]
+    assert chain[0] == "/home/user/project/.env" and chain[-1] == "/srv/git/public.git/objects/ab/cd"

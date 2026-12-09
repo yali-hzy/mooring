@@ -163,6 +163,15 @@ class TaintState:
                 self.gone.discard(e.res2)
         return self
 
+    def next_command(self) -> "TaintState":
+        """State for the next command of a session: file labels, causes and exe names carry
+        over (only if the previous command was committed); pipes, sockets and hits do not."""
+        nxt = TaintState(sources=self.sources, sinks=self.sinks)
+        nxt.res.update({k: set(v) for k, v in self.res.items() if k.startswith("file:")})
+        nxt.cause = {k: dict(v) for k, v in self.cause.items()}
+        nxt.exe = dict(self.exe)
+        return nxt
+
     def final_hits(self) -> list[SinkHit]:
         """One hit per sink target that still exists after the command (temp files that were
         renamed or deleted are dropped; their data is covered by the rename hit)."""
