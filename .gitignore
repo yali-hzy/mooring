@@ -6,3 +6,4 @@ runs/
 third_party/saber/
 .pytest_cache/
 *.log
+third_party/gitleaks/

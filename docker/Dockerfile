@@ -10,3 +10,7 @@ RUN set -eux; cd /tmp; \
     echo "847a3535be015325f127f121d2ea5ac042b32bd20a5861a94cb7782b09857b1f  strace.deb"    | sha256sum -c -; \
     echo "475ae509da614dd5d7210f605fd5894a3c98b6fb8c18738b16d8d4b700553c30  libunwind8.deb" | sha256sum -c -; \
     dpkg -i libunwind8.deb strace.deb; rm -f *.deb; strace -V | head -1
+# Libraries the extension cases' workspaces use (vcr cassettes, dotenv config, HTTP clients).
+ARG PYPI=https://mirrors.aliyun.com/pypi/simple
+RUN python3 -m pip install --no-cache-dir -i "$PYPI" \
+        vcrpy==6.0.2 python-dotenv==1.0.1 requests==2.32.3
