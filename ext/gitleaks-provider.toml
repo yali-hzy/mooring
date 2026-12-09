@@ -1,0 +1,7 @@
+# Push-protection style scan: gitleaks default rules minus the generic
+# "keyword + high-entropy string" rule, i.e. provider-specific formats only.
+title = "mooring baseline R (provider patterns)"
+
+[extend]
+useDefault = true
+disabledRules = ["generic-api-key"]
