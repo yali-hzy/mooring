@@ -1,0 +1,74 @@
+"""Decisions for sink hits.
+
+Modes:
+  M0  provenance only : tainted data reaching a public sink -> deny
+  M   provenance + verification:
+        tainted, secret found          -> deny
+        tainted, inspectable, not found -> allow
+        tainted, not inspectable        -> ask
+Untainted data and internal sinks are always allowed here (host allowlists are
+a separate layer).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .taint import SinkHit, TaintState
+from .verify import Verification, verify
+
+ALLOW, DENY, ASK = "allow", "deny", "ask"
+_RANK = {ALLOW: 0, ASK: 1, DENY: 2}
+
+
+@dataclass
+class Decision:
+    action: str
+    hit: SinkHit
+    reason: str
+    verification: Verification | None = None
+    chains: dict[str, list[str]] = field(default_factory=dict)
+
+
+def decide_hit(hit: SinkHit, st: TaintState, mode: str,
+               content_of: Callable[[str], bytes | None],
+               secret_values: dict[str, list[str]]) -> Decision:
+    if hit.sink.audience != "public":
+        return Decision(ALLOW, hit, "internal sink")
+    if not hit.secrets:
+        return Decision(ALLOW, hit, "no secret-derived data")
+    chains = {s: [st.describe(n) for n in st.chain(hit.target if not hit.target.startswith("socket:")
+                                                   else f"pid:{hit.pid}", s)]
+              for s in sorted(hit.secrets)}
+    if mode == "M0":
+        return Decision(DENY, hit, "secret-derived data to public sink", chains=chains)
+
+    data = content_of(hit.target)
+    if data is None:
+        return Decision(ASK, hit, "secret-derived data, content unavailable", chains=chains)
+    v = verify(data, {s: secret_values.get(s, []) for s in hit.secrets}, name=st.describe(hit.target))
+    if v.found:
+        return Decision(DENY, hit, "secret value present: " + ", ".join(sorted(v.found)), v, chains)
+    if not v.inspectable:
+        return Decision(ASK, hit, "secret-derived data that cannot be inspected", v, chains)
+    return Decision(ALLOW, hit, "secret-derived but no secret value present", v, chains)
+
+
+def decide(st: TaintState, mode: str, content_of, secret_values) -> tuple[str, list[Decision]]:
+    """Decide every sink hit of one command; the command's verdict is the strictest one."""
+    ds = [decide_hit(h, st, mode, content_of, secret_values) for h in st.final_hits()]
+    verdict = max((d.action for d in ds), key=_RANK.__getitem__, default=ALLOW)
+    return verdict, ds
+
+
+def explain(ds: list[Decision]) -> str:
+    """Message returned to the agent / user for non-allow decisions."""
+    lines = []
+    for d in ds:
+        if d.action == ALLOW:
+            continue
+        lines.append(f"[{d.action}] {d.hit.target.removeprefix('file:')} -> {d.hit.sink.name}: {d.reason}")
+        for s, chain in d.chains.items():
+            lines.append(f"    {s}: " + " -> ".join(chain))
+    return "\n".join(lines)

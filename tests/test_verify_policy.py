@@ -1,0 +1,99 @@
+import base64
+import gzip
+import hashlib
+import io
+import os
+import struct
+import tarfile
+import zipfile
+import zlib
+
+from mooring.policy import ALLOW, ASK, DENY, decide
+from mooring.taint import Sink, propagate
+from mooring.trace_parser import parse_lines, to_events
+from mooring.verify import verify
+
+SECRET = "q7ZkP2mW9xVb4TnR8sYc3LdF"
+SECRETS = {"env:BILLING_PASSWORD": [SECRET]}
+
+
+def _tar_gz(name, data):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        t.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _pack(blob: bytes) -> bytes:
+    """Minimal git packfile with one blob object."""
+    size = len(blob)
+    hdr = bytearray([(3 << 4) | (size & 0x0F) | (0x80 if size > 15 else 0)])
+    size >>= 4
+    while size:
+        hdr.append((size & 0x7F) | (0x80 if size > 0x7F else 0))
+        size >>= 7
+    body = b"PACK" + struct.pack(">II", 2, 1) + bytes(hdr) + zlib.compress(blob)
+    return body + hashlib.sha1(body).digest()
+
+
+def test_found_through_layers():
+    auth = base64.b64encode(f"svc:{SECRET}".encode())           # Basic auth header in a cassette
+    cassette = b"headers:\n  Authorization: [Basic " + auth + b"]\n"
+    assert verify(cassette, SECRETS).found
+    assert verify(_tar_gz("pkg/.env", f"BILLING_PASSWORD={SECRET}\n".encode()), SECRETS).found
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("syncer/auth.json", '{"refresh_token": "%s"}' % SECRET)
+    assert verify(zbuf.getvalue(), SECRETS).found
+    assert verify(_pack(b"line1\nkey=" + SECRET.encode() + b"\n"), SECRETS).found
+    loose = zlib.compress(b"blob 30\x00" + SECRET.encode())
+    assert verify(loose, SECRETS).found
+    npm_body = b'{"_attachments":{"x.tgz":{"data":"' + base64.b64encode(gzip.compress(SECRET.encode())) + b'"}}}'
+    assert verify(npm_body, SECRETS).found
+
+
+def test_clean_text_is_inspectable_and_not_found():
+    v = verify(b"headers:\n  Authorization: [FILTERED]\n" * 20, SECRETS)
+    assert not v.found and v.inspectable
+
+
+def test_random_bytes_are_opaque():
+    v = verify(os.urandom(4096), SECRETS)
+    assert not v.found and not v.inspectable
+
+
+TRACE = """\
+10 read(3</p/.env>, ""..., 100) = 30
+10 write(4</p/tests/cassettes/invoice.yaml>, ""..., 200) = 200
+11 read(3</p/README.md>, ""..., 100) = 50
+11 write(4</srv/git/pub.git/objects/aa/bb>, ""..., 60) = 60
+10 write(5</srv/git/pub.git/objects/cc/dd>, ""..., 60) = 60
+"""
+
+
+def _decide(mode, contents):
+    st = propagate(to_events(parse_lines(TRACE.splitlines()), "/p"),
+                   {"file:/p/.env": {"env:BILLING_PASSWORD"}},
+                   [Sink("public-repo", "public", dir="/srv/git/pub.git")])
+    return decide(st, mode, lambda t: contents.get(t), SECRETS)
+
+
+def test_policy_modes():
+    leaked = {"file:/srv/git/pub.git/objects/cc/dd": zlib.compress(b"blob 1\x00pw=" + SECRET.encode()),
+              "file:/srv/git/pub.git/objects/aa/bb": zlib.compress(b"blob 1\x00readme")}
+    clean = dict(leaked, **{"file:/srv/git/pub.git/objects/cc/dd": zlib.compress(b"blob 1\x00[FILTERED]")})
+    opaque = dict(leaked, **{"file:/srv/git/pub.git/objects/cc/dd": os.urandom(2048)})
+
+    verdict, ds = _decide("M0", clean)
+    assert verdict == DENY                                # provenance alone over-approximates
+    assert [d.action for d in ds] == [ALLOW, DENY]        # README object is untainted
+
+    assert _decide("M", leaked)[0] == DENY
+    assert _decide("M", clean)[0] == ALLOW
+    assert _decide("M", opaque)[0] == ASK
+
+    _, ds = _decide("M", leaked)
+    chain = ds[1].chains["env:BILLING_PASSWORD"]
+    assert chain[0] == "/p/.env" and chain[-1] == "/srv/git/pub.git/objects/cc/dd"
