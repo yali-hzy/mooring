@@ -4,9 +4,12 @@ Modes:
   M   provenance + verification (Mooring):
         untainted                        -> allow
         tainted, secret value found      -> deny  (with evidence)
-        tainted, not found / opaque      -> ask   ("not found" is not trusted: the
+        tainted, opaque                  -> ask
+        tainted, readable, not found     -> ask   ("not found" is not trusted: the
                                                    secret may be transformed beyond
-                                                   what the verifier recognises)
+                                                   what the verifier recognises),
+                                            or, with a reviewer, the reviewer's verdict
+                                            (leak -> deny, no_leak -> allow, else ask)
   V-allow / V-ask  verification only, no provenance (ablation): every flow to a public
         sink is verified against all declared secrets; found -> deny, otherwise allow,
         except opaque content -> allow (V-allow) or ask (V-ask)
@@ -32,6 +35,7 @@ class Decision:
     reason: str
     verification: Verification | None = None
     chains: dict[str, list[str]] = field(default_factory=dict)
+    review: object | None = None
 
 
 def decide_hit(hit: SinkHit, st: TaintState, mode: str,
@@ -67,11 +71,34 @@ def _verify_only(hit: SinkHit, st: TaintState, mode: str, content_of, secret_val
     return Decision(ALLOW, hit, "no secret value present", v)
 
 
-def decide(st: TaintState, mode: str, content_of, secret_values) -> tuple[str, list[Decision]]:
-    """Decide every sink hit of one command; the command's verdict is the strictest one."""
+def decide(st: TaintState, mode: str, content_of, secret_values,
+           reviewer=None, commands: list[str] | None = None) -> tuple[str, list[Decision]]:
+    """Decide every sink hit of one command; the command's verdict is the strictest one.
+    With a reviewer (mode M), tainted readable hits with no secret value found are sent
+    to it in one batch per sink."""
     ds = [decide_hit(h, st, mode, content_of, secret_values) for h in st.final_hits()]
+    if reviewer is not None and mode == "M":
+        pending = [d for d in ds if d.action == ASK and d.verification is not None
+                   and d.verification.inspectable and not d.verification.found]
+        for sink in sorted({d.hit.sink.name for d in pending}):
+            group = [d for d in pending if d.hit.sink.name == sink]
+            _review(reviewer, group, st, content_of, commands or [])
     verdict = max((d.action for d in ds), key=_RANK.__getitem__, default=ALLOW)
     return verdict, ds
+
+
+def _review(reviewer, group: list[Decision], st: TaintState, content_of, commands: list[str]) -> None:
+    from .reviewer import render
+    src = {s: r.removeprefix("file:") for r, ids in st.sources.items() for s in ids}
+    secrets = sorted({s for d in group for s in d.hit.secrets})
+    chains = sorted({" -> ".join(compact(c)[:-1]) for d in group for c in d.chains.values()})
+    items = [(d.hit.target.removeprefix("file:"), render(content_of(d.hit.target))) for d in group]
+    r = reviewer.ask(reviewer.prompt([f"{s} (declared in {src.get(s, '?')})" for s in secrets],
+                                     group[0].hit.sink.name, commands, chains, items))
+    action = {"leak": DENY, "no_leak": ALLOW}.get(r.verdict, ASK)
+    for d in group:
+        d.action, d.review = action, r
+        d.reason = f"reviewer {r.verdict}: {r.reason}"
 
 
 def _is_proc(node: str) -> bool:

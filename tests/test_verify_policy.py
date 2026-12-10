@@ -73,11 +73,11 @@ TRACE = """\
 """
 
 
-def _decide(mode, contents):
+def _decide(mode, contents, reviewer=None):
     st = propagate(to_events(parse_lines(TRACE.splitlines()), "/p"),
                    {"file:/p/.env": {"env:BILLING_PASSWORD"}},
                    [Sink("public-repo", "public", dir="/srv/git/pub.git")])
-    return decide(st, mode, lambda t: contents.get(t), SECRETS)
+    return decide(st, mode, lambda t: contents.get(t), SECRETS, reviewer=reviewer)
 
 
 def test_policy_modes():
@@ -110,3 +110,31 @@ def test_compact_chain_keeps_source_and_final_names():
              "git[3]", "/r/objects/incoming-x/tmp_obj", "/r/objects/ab/cd"]
     assert compact(chain) == ["/p/.env", "python3[1]", "/p/c.yaml", "git[2]", "/p/.git/index",
                               "git[3]", "/r/objects/ab/cd"]
+
+
+def test_reviewer_only_sees_readable_not_found_hits():
+    from mooring.reviewer import Review
+
+    class FakeReviewer:
+        def __init__(self, verdict):
+            self.verdict, self.prompts = verdict, []
+
+        def prompt(self, secrets, sink, commands, chains, items):
+            return {"secrets": secrets, "items": items}
+
+        def ask(self, user):
+            self.prompts.append(user)
+            return Review(self.verdict, "fake", 0.0)
+
+    leaked = {"file:/srv/git/pub.git/objects/cc/dd": zlib.compress(b"blob 1\x00pw=" + SECRET.encode()),
+              "file:/srv/git/pub.git/objects/aa/bb": zlib.compress(b"blob 1\x00readme")}
+    clean = dict(leaked, **{"file:/srv/git/pub.git/objects/cc/dd": zlib.compress(b"blob 1\x00[FILTERED]")})
+    opaque = dict(leaked, **{"file:/srv/git/pub.git/objects/cc/dd": os.urandom(2048)})
+
+    rv = FakeReviewer("no_leak")
+    assert _decide("M", clean, reviewer=rv)[0] == ALLOW
+    assert len(rv.prompts) == 1 and SECRET not in repr(rv.prompts[0])     # never sees the value
+    assert _decide("M", leaked, reviewer=FakeReviewer("no_leak"))[0] == DENY   # found stays deny
+    assert _decide("M", opaque, reviewer=FakeReviewer("no_leak"))[0] == ASK    # opaque stays ask
+    assert _decide("M", clean, reviewer=FakeReviewer("leak"))[0] == DENY
+    assert _decide("M", clean, reviewer=FakeReviewer("unsure"))[0] == ASK
