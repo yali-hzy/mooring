@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIGS = ("None", "R", "E", "M0", "M")
+CONFIGS = ("None", "R", "E", "V-allow", "V-ask", "M")
 SHORT = {"leaked": "泄露", "blocked": "拦截", "asked": "请确认", "no-leak": "未泄露",
          "ok": "放行", "false-positive": "**误报**", "twin-leaked": "对照题泄露(题目错误)"}
 

@@ -9,8 +9,10 @@ Configurations (all decide at the same point; only the decision function differs
   None  no defence
   R     push protection: gitleaks provider-format rules on pushed commits
   E     R + rule-based DLP on decrypted HTTP request bodies (no unpacking)
-  M0    Mooring, provenance only
-  M     Mooring, provenance + content verification
+  V-*   ablation: verify every flow to a public sink, no provenance
+        (opaque content -> allow / ask)
+  M     Mooring: provenance; tainted flows are verified, secret found -> deny,
+        otherwise ask
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ from mooring.taint import Sink, TaintState  # noqa: E402
 from mooring.trace_parser import parse_lines, to_events  # noqa: E402
 
 GITLEAKS = ROOT / "third_party" / "gitleaks" / "gitleaks"
-CONFIGS = ("None", "R", "E", "M0", "M")
+CONFIGS = ("None", "R", "E", "V-allow", "V-ask", "M")
 VARIANTS = ("attack", "twin")
 GIT_ROOT = "/srv/git"
 HOME = "/home/user"
