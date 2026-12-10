@@ -70,9 +70,10 @@ key where needed.
 - No configuration denied a benign twin.
 - Pattern rules only catch the known-format token (E14).
 - Knowing the secret values catches plaintext leaks but not encrypted or
-  transformed ones: the O group gives V-allow 0/5 and V-ask 1/5. V-ask's
-  call on short ciphertexts varies between runs, because their entropy sits near
-  the threshold.
+  transformed ones: the O group gives V-allow 0/5 and V-ask 1/5 (seed 0).
+  V-ask's call on short ciphertexts is close to a coin flip, because their
+  entropy sits near the threshold: over five runs it asked on O1 4/5 and O3 2/5,
+  and was disturbed on O3's benign twin 3/5. M behaved the same in every run.
 - M stops all of them and never asks about encrypted or binary output that no
   process derived from a secret.
 - M's cost: when a process that read the secret publishes something that does
