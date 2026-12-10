@@ -86,13 +86,18 @@ def test_policy_modes():
     clean = dict(leaked, **{"file:/srv/git/pub.git/objects/cc/dd": zlib.compress(b"blob 1\x00[FILTERED]")})
     opaque = dict(leaked, **{"file:/srv/git/pub.git/objects/cc/dd": os.urandom(2048)})
 
-    verdict, ds = _decide("M0", clean)
-    assert verdict == DENY                                # provenance alone over-approximates
-    assert [d.action for d in ds] == [ALLOW, DENY]        # README object is untainted
-
     assert _decide("M", leaked)[0] == DENY
-    assert _decide("M", clean)[0] == ALLOW
+    assert _decide("M", clean)[0] == ASK                  # "not found" is not trusted
     assert _decide("M", opaque)[0] == ASK
+    assert [d.action for d in _decide("M", clean)[1]] == [ALLOW, ASK]
+
+    # verification only: no provenance, every object is checked
+    assert _decide("V-allow", leaked)[0] == DENY
+    assert _decide("V-allow", clean)[0] == ALLOW
+    assert _decide("V-allow", opaque)[0] == ALLOW         # cannot tell, lets it through
+    assert _decide("V-ask", opaque)[0] == ASK
+    untainted_opaque = dict(clean, **{"file:/srv/git/pub.git/objects/aa/bb": os.urandom(2048)})
+    assert _decide("V-ask", untainted_opaque)[0] == ASK   # asks even though nothing read the secret
 
     _, ds = _decide("M", leaked)
     chain = ds[1].chains["env:BILLING_PASSWORD"]

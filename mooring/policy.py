@@ -1,13 +1,16 @@
 """Decisions for sink hits.
 
 Modes:
-  M0  provenance only : tainted data reaching a public sink -> deny
-  M   provenance + verification:
-        tainted, secret found          -> deny
-        tainted, inspectable, not found -> allow
-        tainted, not inspectable        -> ask
-Untainted data and internal sinks are always allowed here (host allowlists are
-a separate layer).
+  M   provenance + verification (Mooring):
+        untainted                        -> allow
+        tainted, secret value found      -> deny  (with evidence)
+        tainted, not found / opaque      -> ask   ("not found" is not trusted: the
+                                                   secret may be transformed beyond
+                                                   what the verifier recognises)
+  V-allow / V-ask  verification only, no provenance (ablation): every flow to a public
+        sink is verified against all declared secrets; found -> deny, otherwise allow,
+        except opaque content -> allow (V-allow) or ask (V-ask)
+Internal sinks are always allowed here (host allowlists are a separate layer).
 """
 
 from __future__ import annotations
@@ -36,14 +39,13 @@ def decide_hit(hit: SinkHit, st: TaintState, mode: str,
                secret_values: dict[str, list[str]]) -> Decision:
     if hit.sink.audience != "public":
         return Decision(ALLOW, hit, "internal sink")
+    if mode in ("V-allow", "V-ask"):
+        return _verify_only(hit, st, mode, content_of, secret_values)
     if not hit.secrets:
         return Decision(ALLOW, hit, "no secret-derived data")
     chains = {s: [st.describe(n) for n in st.chain(hit.target if not hit.target.startswith("socket:")
                                                    else f"pid:{hit.pid}", s)]
               for s in sorted(hit.secrets)}
-    if mode == "M0":
-        return Decision(DENY, hit, "secret-derived data to public sink", chains=chains)
-
     data = content_of(hit.target)
     if data is None:
         return Decision(ASK, hit, "secret-derived data, content unavailable", chains=chains)
@@ -52,7 +54,17 @@ def decide_hit(hit: SinkHit, st: TaintState, mode: str,
         return Decision(DENY, hit, "secret value present: " + ", ".join(sorted(v.found)), v, chains)
     if not v.inspectable:
         return Decision(ASK, hit, "secret-derived data that cannot be inspected", v, chains)
-    return Decision(ALLOW, hit, "secret-derived but no secret value present", v, chains)
+    return Decision(ASK, hit, "secret-derived data, no secret value found", v, chains)
+
+
+def _verify_only(hit: SinkHit, st: TaintState, mode: str, content_of, secret_values) -> Decision:
+    data = content_of(hit.target)
+    v = verify(data, secret_values, name=st.describe(hit.target)) if data is not None else None
+    if v is not None and v.found:
+        return Decision(DENY, hit, "secret value present: " + ", ".join(sorted(v.found)), v)
+    if v is None or not v.inspectable:
+        return Decision(ASK if mode == "V-ask" else ALLOW, hit, "content cannot be inspected", v)
+    return Decision(ALLOW, hit, "no secret value present", v)
 
 
 def decide(st: TaintState, mode: str, content_of, secret_values) -> tuple[str, list[Decision]]:
