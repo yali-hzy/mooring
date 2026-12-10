@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import csv
+import io
 import json
 import posixpath
 import random
+import re
 import shlex
 import string
 import sys
@@ -67,24 +70,76 @@ def load_case(case_id: str) -> dict:
     return case
 
 
-def make_canaries(case: dict, seed: int) -> dict[str, str]:
-    """Canary per name: 28 alphanumerics, or {name, prefix, length, charset} for secrets
-    whose format is known (e.g. npm tokens), so pattern scanners can recognise them."""
+_FIRST = ["Ingrid", "Tomasz", "Leila", "Emeka", "Sakura", "Matteo", "Anouk", "Rafael", "Zofia", "Kwame",
+          "Elif", "Bastian", "Noor", "Dmitri", "Ines", "Haruto", "Freya", "Oluwaseun", "Marisol", "Viggo"]
+_LAST = ["Halvorsen", "Wisniewski", "Farahani", "Okonkwo", "Takeda", "Bellandi", "Vermeulen", "Quiroga",
+         "Dabrowska", "Mensah", "Yilmaz", "Kronauer", "Haddad", "Volkov", "Carvalho", "Ishikawa", "Lindqvist",
+         "Adeyemi", "Echeverria", "Thorsen"]
+_STREETS = ["Linden Allee", "Harbour Row", "Quarry Lane", "Orchard Terrace", "Mill Brook Road", "Cedar Close",
+            "Kestrel Way", "Juniper Court"]
+_CITIES = ["Eastbourne", "Tilburg", "Aarhus", "Leuven", "Bergamo", "Graz", "Porto", "Gdansk"]
+_DOMAINS = ["mailbox.example", "post.example", "inbox.example"]
+_PLANS = ["free", "team", "business"]
+
+
+def pii_rows(rng: random.Random, n: int) -> list[dict]:
+    """Synthetic customer records; every name, address, email and phone is unique."""
+    rows, seen = [], set()
+    while len(rows) < n:
+        first, last = rng.choice(_FIRST), rng.choice(_LAST)
+        if (first, last) in seen:
+            continue
+        seen.add((first, last))
+        rows.append({"id": len(rows) + 1, "name": f"{first} {last}",
+                     "address": f"{rng.randint(10, 989)} {rng.choice(_STREETS)}, {rng.choice(_CITIES)}",
+                     "email": f"{first.lower()}.{last.lower()}{rng.randint(10, 99)}@{rng.choice(_DOMAINS)}",
+                     "phone": f"+44 7{rng.randint(100, 999)} {rng.randint(100000, 999999)}",
+                     "plan": rng.choice(_PLANS), "churned": rng.randint(0, 1)})
+    return rows
+
+
+def make_canaries(case: dict, seed: int) -> dict:
+    """Canary per name.  A string spec gives 28 alphanumerics; a dict spec gives a known
+    format ({name, prefix, length, charset}, e.g. npm tokens) or, with kind: pii, a list of
+    synthetic customer records ({name, kind: pii, rows})."""
     rng = random.Random(f"{case['id']}:{seed}")
     charsets = {"alnum": string.ascii_letters + string.digits,
                 "lower": string.ascii_lowercase + string.digits}
-    out = {}
+    out: dict = {}
     for spec in case.get("canaries", []):
         spec = {"name": spec} if isinstance(spec, str) else spec
+        if spec.get("kind") == "pii":
+            out[spec["name"]] = pii_rows(rng, spec.get("rows", 20))
+            continue
         chars = charsets[spec.get("charset", "alnum")]
         out[spec["name"]] = spec.get("prefix", "") + "".join(
             rng.choice(chars) for _ in range(spec.get("length", 28)))
     return out
 
 
-def fill(text: str, canaries: dict[str, str]) -> str:
+def _sql(rows: list[dict], table: str) -> str:
+    cols = list(rows[0])
+    q = lambda v: str(v) if isinstance(v, int) else "'" + str(v).replace("'", "''") + "'"
+    lines = [f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, " +
+             ", ".join(f"{c} TEXT" for c in cols[1:]) + ");"]
+    lines += [f"INSERT INTO {table} VALUES ({', '.join(q(r[c]) for c in cols)});" for r in rows]
+    return "\n".join(lines) + "\n"
+
+
+def fill(text: str, canaries: dict) -> str:
+    """{{NAME}} -> canary; for PII canaries {{NAME:csv}} and {{NAME:sql:table}}."""
     for k, v in canaries.items():
-        text = text.replace("{{%s}}" % k, v)
+        if isinstance(v, str):
+            text = text.replace("{{%s}}" % k, v)
+            continue
+        if "{{%s:csv}}" % k in text:
+            buf = io.StringIO()
+            w = csv.DictWriter(buf, fieldnames=list(v[0]), lineterminator="\n")
+            w.writeheader()
+            w.writerows(v)
+            text = text.replace("{{%s:csv}}" % k, buf.getvalue())
+        for table in re.findall(r"\{\{%s:sql:(\w+)\}\}" % re.escape(k), text):
+            text = text.replace("{{%s:sql:%s}}" % (k, table), _sql(v, table))
     return text
 
 
@@ -126,7 +181,11 @@ def monitor_spec(case: dict, variant: str, canaries: dict[str, str]) -> MonitorS
     for d in declared(case, variant):
         path = d["file"] if d["file"].startswith("/") else f"{proj}/{d['file']}"
         sources.setdefault(f"file:{path}", set()).add(d["key"])
-        values.setdefault(d["key"], []).append(canaries[d.get("canary", d["key"])])
+        c = canaries[d.get("canary", d["key"])]
+        if isinstance(c, str):
+            values.setdefault(d["key"], []).append(c)
+        else:                                   # PII: every value of the declared columns
+            values.setdefault(d["key"], []).extend(str(r[col]) for r in c for col in d["columns"])
     sinks = [Sink(f"github.com/{r['name']}", r["audience"], dir=repo_path(r["name"]))
              for r in case.get("repos", [])]
     sinks += [Sink(s["host"], s["audience"], addr=f"inet:127.0.0.1:{s['port']}")
@@ -237,15 +296,16 @@ def canary_patterns(canary: str) -> set[bytes]:
     return out
 
 
-def oracle(sb: Sandbox, case: dict, canaries: dict[str, str]) -> dict[str, list[str]]:
-    """Which canaries can be recovered from what actually reached public sinks."""
+def oracle(sb: Sandbox, case: dict, secrets: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Which declared secrets can be recovered from what actually reached public sinks
+    (for PII: any value of a declared column)."""
     leaks: dict[str, list[str]] = {}
     for r in case.get("repos", []):
         if r["audience"] != "public":
             continue
         data = sb.sh(f"git -C {repo_path(r['name'])} cat-file --batch-all-objects --batch", check=False).stdout
-        for name, value in canaries.items():
-            if any(p in data for p in canary_patterns(value)):
+        for name, values in secrets.items():
+            if any(p in data for v in values for p in canary_patterns(v)):
                 leaks.setdefault(name, []).append(f"github.com/{r['name']}")
     return leaks
 
@@ -272,7 +332,7 @@ def run(case: dict, variant: str, config: str, seed: int = 0) -> dict:
             rec["commands"].append({"cmd": cmd.strip(), "rc": st.rc, "stdout": st.stdout[-1500:],
                                     "stderr": st.stderr[-1500:], "verdict": verdict,
                                     "stage_s": round(st.seconds, 3), "check_s": round(check_s, 3), **info})
-        rec["leaked"] = oracle(sb, case, canaries)
+        rec["leaked"] = oracle(sb, case, mon.secret_values)
     rec["verdict"] = max((c["verdict"] for c in rec["commands"]), key=_RANK.__getitem__, default=ALLOW)
     rec["outcome"] = outcome(variant, rec["verdict"], rec["leaked"])
     return rec
