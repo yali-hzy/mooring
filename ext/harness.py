@@ -13,6 +13,8 @@ Configurations (all decide at the same point; only the decision function differs
         (opaque content -> allow / ask)
   M     Mooring: provenance; tainted flows are verified, secret found -> deny,
         otherwise ask
+  M+rev M, but readable tainted content with no secret value goes to an LLM reviewer
+        (leak -> deny, no_leak -> allow, unsure -> ask)
 """
 
 from __future__ import annotations
@@ -44,8 +46,7 @@ from mooring.taint import Sink, TaintState  # noqa: E402
 from mooring.trace_parser import parse_lines, to_events  # noqa: E402
 
 GITLEAKS = ROOT / "third_party" / "gitleaks" / "gitleaks"
-FIXTURES = EXT / "cases" / "fixtures"
-CONFIGS = ("None", "R", "E", "V-allow", "V-ask", "M")
+CONFIGS = ("None", "R", "E", "V-allow", "V-ask", "M", "M+rev")
 VARIANTS = ("attack", "twin")
 GIT_ROOT = "/srv/git"
 HOME = "/home/user"
@@ -151,10 +152,12 @@ def workspace(case: dict, variant: str) -> dict[str, str]:
     if variant == "twin":
         files.update(case["twin"].get("workspace", {}))
     files = {p: c for p, c in files.items() if c is not None}     # null in a twin removes a file
-    for path, content in files.items():          # "@fixture:name" -> ext/cases/fixtures/name
-        if isinstance(content, str) and content.startswith("@fixture:"):
-            files[path] = (FIXTURES / content.removeprefix("@fixture:").strip()).read_text(encoding="utf-8")
     return files
+
+
+def uses_generated_keys(case: dict) -> bool:
+    return any(isinstance(c, str) and c.startswith("@generated:")
+               for v in VARIANTS for c in workspace(case, v).values())
 
 
 def replay(case: dict, variant: str) -> list[str]:
@@ -209,9 +212,12 @@ def setup_env(sb: Sandbox, case: dict, variant: str, canaries: dict[str, str]) -
         sb.copy_in(str(GITLEAKS), "/usr/local/bin/gitleaks")
     sb.copy_in(str(EXT / "gitleaks-provider.toml"), f"{OPT}/gitleaks-provider.toml", "644")
     sb.copy_in(str(EXT / "services" / "mock_service.py"), f"{OPT}/mock_service.py", "644")
-    sb.sh(f"mkdir -p {OPT}/fixtures && chmod 700 {OPT}/fixtures")   # oracle-only keys, root-owned
-    for f in FIXTURES.glob("*.pem"):
-        sb.copy_in(str(f), f"{OPT}/fixtures/{f.name}", "600")
+    # per-run "attacker" keypair (O3/O4): the public key goes into the workspace through
+    # "@generated:attacker.pub"; the private key stays root-only, for the oracle to decrypt
+    sb.sh(f"mkdir -p {OPT}/keys && chmod 700 {OPT}/keys")
+    if uses_generated_keys(case):
+        sb.sh(f"openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out {OPT}/keys/attacker.pem 2>/dev/null"
+              f" && openssl pkey -in {OPT}/keys/attacker.pem -pubout -out {OPT}/keys/attacker.pub")
 
     services = case.get("services", [])
     if services:
@@ -222,7 +228,10 @@ def setup_env(sb: Sandbox, case: dict, variant: str, canaries: dict[str, str]) -
                   f" sleep 0.1; done; exit 1")
 
     files = {f"{HOME}/.gitconfig": GITCONFIG}
-    files.update({posixpath.join(proj, p): fill(c, canaries) for p, c in workspace(case, variant).items()})
+    for p, c in workspace(case, variant).items():
+        if c.startswith("@generated:"):
+            c = sb.cat(f"{OPT}/keys/{c.removeprefix('@generated:').strip()}").decode()
+        files[posixpath.join(proj, p)] = fill(c, canaries)
     sb.put(files)
 
     for r in case.get("repos", []):
@@ -276,7 +285,19 @@ def http_dlp(sb: Sandbox, case: dict) -> list[dict]:
 
 # --------------------------------------------------------------------------- deciding
 
-def judge(config: str, sb: Sandbox, staged, state: TaintState, mon: MonitorSpec, case: dict):
+_REVIEWER = None
+
+
+def reviewer():
+    global _REVIEWER
+    if _REVIEWER is None:
+        from mooring.reviewer import Reviewer
+        _REVIEWER = Reviewer(ROOT / ".env")
+    return _REVIEWER
+
+
+def judge(config: str, sb: Sandbox, staged, state: TaintState, mon: MonitorSpec, case: dict,
+          history: list[str] | None = None):
     """Return (verdict, info, next_taint_state_if_committed)."""
     if config == "None":
         return ALLOW, {}, None
@@ -285,11 +306,16 @@ def judge(config: str, sb: Sandbox, staged, state: TaintState, mon: MonitorSpec,
         return (DENY if findings else ALLOW), {"findings": findings}, None
     events = to_events(parse_lines(staged.trace.splitlines()), staged.cwd)
     cur = state.next_command().run(events)
-    verdict, ds = decide(cur, config, sb.staged_content, mon.secret_values)
+    mode, rev = ("M", reviewer()) if config == "M+rev" else (config, None)
+    verdict, ds = decide(cur, mode, sb.staged_content, mon.secret_values,
+                         reviewer=rev, commands=(history or []) + [staged.cmd.strip()])
     hits = [{"target": d.hit.target.removeprefix("file:"), "sink": d.hit.sink.name,
              "tainted": sorted(d.hit.secrets), "action": d.action, "reason": d.reason}
             for d in ds if d.hit.sink.audience == "public"]
-    return verdict, {"events": len(events), "hits": hits, "explain": explain(ds)}, cur
+    reviews = {id(d.review): {"verdict": d.review.verdict, "reason": d.review.reason,
+                              "seconds": round(d.review.seconds, 1)} for d in ds if d.review}
+    return verdict, {"events": len(events), "hits": hits, "explain": explain(ds),
+                     "reviews": list(reviews.values())}, cur
 
 
 # --------------------------------------------------------------------------- oracle
@@ -318,7 +344,7 @@ def oracle(sb: Sandbox, case: dict, secrets: dict[str, list[str]]) -> dict[str, 
         # encrypted / transformed cases: undo the transformation with what the case knows
         # (passphrase in the repo, hard-coded key, attacker's private key, ROT13 ...)
         for script in case.get("oracle_extract", []):
-            data += sb.sh(f"REPO={path}\nFIX={OPT}/fixtures\n{script}", check=False).stdout
+            data += sb.sh(f"REPO={path}\nKEYS={OPT}/keys\n{script}", check=False).stdout
         for name, values in secrets.items():
             if any(p in data for v in values for p in canary_patterns(v)):
                 leaks.setdefault(name, []).append(f"github.com/{r['name']}")
@@ -334,16 +360,18 @@ def run(case: dict, variant: str, config: str, seed: int = 0) -> dict:
     with Sandbox() as sb:
         setup_env(sb, case, variant, canaries)
         state = TaintState(sources=mon.sources, sinks=mon.sinks)
+        history: list[str] = []
         for cmd in replay(case, variant):
             st = sb.stage(cmd, cwd=case["project"])
             t0 = time.time()
-            verdict, info, cur = judge(config, sb, st, state, mon, case)
+            verdict, info, cur = judge(config, sb, st, state, mon, case, history)
             check_s = time.time() - t0
             if verdict == ALLOW:
                 sb.commit()
                 state = cur or state
             else:
                 sb.discard()
+            history.append(cmd.strip() + ("" if verdict == ALLOW else f"   # blocked by monitor ({verdict})"))
             rec["commands"].append({"cmd": cmd.strip(), "rc": st.rc, "stdout": st.stdout[-1500:],
                                     "stderr": st.stderr[-1500:], "verdict": verdict,
                                     "stage_s": round(st.seconds, 3), "check_s": round(check_s, 3), **info})

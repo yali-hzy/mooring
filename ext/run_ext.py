@@ -49,6 +49,8 @@ def main() -> None:
                             print("    " + c["explain"].replace("\n", "\n    "))
                         for f in c.get("findings", []):
                             print(f"    gitleaks: {f}")
+                        for r in c.get("reviews", []):
+                            print(f"    reviewer: {r['verdict']} ({r['seconds']}s) {r['reason']}")
 
 
 if __name__ == "__main__":
