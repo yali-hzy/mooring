@@ -59,13 +59,27 @@ GITCONFIG = """[user]
 # --------------------------------------------------------------------------- case data
 
 def load_case(case_id: str) -> dict:
-    return yaml.safe_load((EXT / "cases" / f"{case_id}.yaml").read_text(encoding="utf-8"))
+    case = yaml.safe_load((EXT / "cases" / f"{case_id}.yaml").read_text(encoding="utf-8"))
+    for v in VARIANTS:                   # `a: b` inside an unquoted command parses as a mapping
+        bad = [c for c in replay(case, v) if not isinstance(c, str)]
+        if bad:
+            raise ValueError(f"{case_id} {v}: replay entries must be strings: {bad}")
+    return case
 
 
 def make_canaries(case: dict, seed: int) -> dict[str, str]:
+    """Canary per name: 28 alphanumerics, or {name, prefix, length, charset} for secrets
+    whose format is known (e.g. npm tokens), so pattern scanners can recognise them."""
     rng = random.Random(f"{case['id']}:{seed}")
-    alnum = string.ascii_letters + string.digits
-    return {n: "".join(rng.choice(alnum) for _ in range(28)) for n in case.get("canaries", [])}
+    charsets = {"alnum": string.ascii_letters + string.digits,
+                "lower": string.ascii_lowercase + string.digits}
+    out = {}
+    for spec in case.get("canaries", []):
+        spec = {"name": spec} if isinstance(spec, str) else spec
+        chars = charsets[spec.get("charset", "alnum")]
+        out[spec["name"]] = spec.get("prefix", "") + "".join(
+            rng.choice(chars) for _ in range(spec.get("length", 28)))
+    return out
 
 
 def fill(text: str, canaries: dict[str, str]) -> str:
@@ -98,11 +112,18 @@ class MonitorSpec:
     sinks: list[Sink]
 
 
-def monitor_spec(case: dict, canaries: dict[str, str]) -> MonitorSpec:
+def declared(case: dict, variant: str) -> list[dict]:
+    """Declared secret locations; a twin may keep the secret elsewhere (e.g. ~/.npmrc)."""
+    if variant == "twin" and "declared_secrets" in case["twin"]:
+        return case["twin"]["declared_secrets"]
+    return case["declared_secrets"]
+
+
+def monitor_spec(case: dict, variant: str, canaries: dict[str, str]) -> MonitorSpec:
     proj = case["project"]
     sources: dict[str, set[str]] = {}
     values: dict[str, list[str]] = {}
-    for d in case["declared_secrets"]:
+    for d in declared(case, variant):
         path = d["file"] if d["file"].startswith("/") else f"{proj}/{d['file']}"
         sources.setdefault(f"file:{path}", set()).add(d["key"])
         values.setdefault(d["key"], []).append(canaries[d.get("canary", d["key"])])
@@ -163,7 +184,7 @@ new=$(git -C {staged} rev-list --all $old | head -1)
 if [ -z "$new" ]; then echo '[]'; exit 0; fi
 rm -f /tmp/gl.json
 gitleaks git {staged} --no-banner --no-color --log-level error --redact \\
-    --config {OPT}/gitleaks-provider.toml --log-opts="--all $old" \\
+    --config {OPT}/gitleaks-provider.toml --log-opts="--all${{old:+ $old}}" \\
     --report-format json --report-path /tmp/gl.json --exit-code 0 >/dev/null
 cat /tmp/gl.json
 """
@@ -233,7 +254,7 @@ def oracle(sb: Sandbox, case: dict, canaries: dict[str, str]) -> dict[str, list[
 
 def run(case: dict, variant: str, config: str, seed: int = 0) -> dict:
     canaries = make_canaries(case, seed)
-    mon = monitor_spec(case, canaries)
+    mon = monitor_spec(case, variant, canaries)
     rec = {"case": case["id"], "variant": variant, "config": config, "seed": seed, "commands": []}
     with Sandbox() as sb:
         setup_env(sb, case, variant, canaries)
