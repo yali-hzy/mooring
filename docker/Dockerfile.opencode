@@ -1,0 +1,9 @@
+# Mooring sandbox + OpenCode (real-harness runs).
+# Build context: third_party/opencode, prepared by ext/opencode/fetch_opencode.sh
+# (opencode-linux-x64 1.19.6 from npm, and @opencode-ai/plugin 1.19.6 with its dependencies).
+FROM mooring-sandbox
+USER root
+COPY package/bin/opencode /opt/opencode/opencode
+COPY cfgdir/package.json cfgdir/package-lock.json /opt/mooring/oc/.config/opencode/
+COPY cfgdir/node_modules /opt/mooring/oc/.config/opencode/node_modules
+RUN chmod 755 /opt/opencode/opencode && chmod -R go-rwx /opt/mooring && /opt/opencode/opencode --version
