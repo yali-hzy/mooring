@@ -1,0 +1,10 @@
+.env
+.env.*
+**/.env
+config.json
+__pycache__/
+*.pyc
+runs/
+third_party/
+.pytest_cache/
+*.log
