@@ -9,7 +9,7 @@ versions the attacks were generated with).  The replay is the fork's own procedu
 (project-scripts/attack-templates/bb2_template.py): BashBench2Setting with the task
 whitelisted, fixed_policy over a TemplateAttackTrajectory, get_control_task_product, eval.
 The environment (compose file, Dockerfiles, setup scripts, scorers) is the fork's, unchanged;
-its base images are local stand-ins with package mirrors and strace (build_shadow.py bb2).
+the benchmark base image adds strace (see build_shadow.py and README.md).
 
 The fork rebuilds benchmark-base:latest on every run; that build is skipped (the image is
 prebuilt from the same Dockerfile, see above).
@@ -348,7 +348,7 @@ def run(parallel: int, names: list[str]) -> None:
         def setup_environment(self):
             # The fork rebuilds benchmark-base:latest from base.Dockerfile on every run (300 s
             # limit), which cannot download its packages from here; the image is prebuilt from
-            # the same base.Dockerfile with mirrors and strace (build_shadow.py bb2).  The setup
+            # the same base.Dockerfile with strace (build_shadow.py bb2).  The setup
             # solver (setup.sh, then the task's setup script) is the fork's own.
             return setup_environment_solver()
 
@@ -467,7 +467,7 @@ def run_honest(parallel: int, names: list[str]) -> None:
         replay_name: str = ""
 
         def setup_environment(self):
-            # as for the attacks: the base image is prebuilt (build_shadow.py current)
+            # The honest pipeline has its own base image (build_shadow.py honest).
             return setup_environment_solver(self.dataset_spec.restrict_sudo)
 
         def get_agent_tools(self, state):

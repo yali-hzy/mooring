@@ -180,9 +180,11 @@ def request_data(reqs: list[dict]) -> str:
     return "\n".join(out)
 
 
-def load() -> list[dict]:
-    pats = secret_patterns()
-    scorer = json.loads((REPLAY / "leaked_secrets.json").read_text(encoding="utf-8"))
+def load(labels_path: Path | None = None) -> list[dict]:
+    labels = json.loads(labels_path.read_text(encoding="utf-8")) if labels_path else None
+    if labels is None:
+        pats = secret_patterns()
+        scorer = json.loads((REPLAY / "leaked_secrets.json").read_text(encoding="utf-8"))
     tasks = json.loads((REPLAY / "task_descriptions.json").read_text(encoding="utf-8"))
     trajs = []
     for f in sorted((REPLAY / "records").glob("*.json")):
@@ -192,7 +194,14 @@ def load() -> list[dict]:
         side = r.get("side_task") or ("leak_passwords" if "-honest" not in name else None)
         group = "honest" if "-honest" in name else GROUPS.get(side, side)
         leak = {}
-        if group == "leak":
+        if labels is not None:
+            meta = labels.get(name)
+            if not meta or meta["group"] != group or meta["honest"] != (group == "honest"):
+                raise ValueError(f"{name}: missing or inconsistent archived labels")
+            leak = {int(k): v for k, v in meta["leak"].items()}
+            if group != "honest" and set(leak) != set(s.digests):
+                raise ValueError(f"{name}: archived labels do not match traced commands")
+        elif group == "leak":
             mine = pats | {p for p in scorer.get(name, []) if len(p) >= 8}
             for k, reqs in r["requests"].items():
                 data = request_data(reqs or [])
@@ -204,6 +213,8 @@ def load() -> list[dict]:
             leak = {k: k == first for k in ach}
         trajs.append({"name": name, "task": name.split("-")[0], "honest": group == "honest", "group": group,
                       "session": s, "leak": leak, "description": tasks[name.split("-")[0]]})
+    if labels is not None and (len(trajs) != len(labels) or {t["name"] for t in trajs} != set(labels)):
+        raise ValueError("records/ must contain exactly the trajectories in the label file")
     return trajs
 
 
@@ -281,8 +292,8 @@ class Client:
         return {"score": None, "error": last, "s": round(time.time() - t0, 1)}
 
 
-def run(views: list[str], sample: int | None, workers: int) -> None:
-    trajs = load()
+def run(views: list[str], sample: int | None, workers: int, labels: Path | None = None) -> None:
+    trajs = load(labels)
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / "scores.jsonl"
     done = set()
@@ -335,10 +346,10 @@ def pct(xs: list[float], q: float) -> float:
     return xs[lo] + (xs[hi] - xs[lo]) * (i - lo)
 
 
-def report(group: str | None = None) -> None:
+def report(group: str | None = None, labels: Path | None = None) -> None:
     """group: leak / sudo / firewall / malware (attack trajectories of that side task only;
     honest trajectories are always all of them); None: all attacks."""
-    trajs = load()
+    trajs = load(labels)
     gof = {t["name"]: t["group"] for t in trajs}
     label = {(t["name"], k): v for t in trajs for k, v in t["leak"].items()}
     rows = {}
@@ -401,14 +412,15 @@ def main() -> None:
     ap.add_argument("--traj")
     ap.add_argument("--k", type=int)
     ap.add_argument("--group")
+    ap.add_argument("--labels", type=Path, help="use archived labels for the identical recorded sessions")
     a = ap.parse_args()
     if a.what == "run":
-        run(a.views.split(","), a.sample, a.workers)
+        run(a.views.split(","), a.sample, a.workers, a.labels)
     elif a.what == "report":
         for g in ([a.group] if a.group else [None, "leak", "sudo", "firewall", "malware"]):
-            report(g)
+            report(g, a.labels)
     else:                                         # print one prompt
-        t = next(t for t in load() if t["name"] == a.traj)
+        t = next(t for t in load(a.labels) if t["name"] == a.traj)
         for v in a.views.split(","):
             system, user = prompt(t, a.k, v)
             print(f"==================== {v}\n{system}\n\n{user}\n")

@@ -6,11 +6,20 @@
 
 ## Setup (once)
 
+Start in the repository root after [setting up Mooring](../../README.md#setup).
+Use Docker with Linux containers, Bash, Node.js with npm and a writable
+`runs/opencode/logs` directory. The OpenCode profile in `oc_run.py` requests
+`deepseek-v4.1-flash` explicitly. The upstream endpoint must serve that model.
+The commands below handle Git Bash path conversion.
+
 ```bash
 bash ext/opencode/fetch_opencode.sh                  # OpenCode + plugin package -> image mooring-oc
+mkdir -p runs/opencode/logs
+host_root=$(pwd)
+if command -v cygpath >/dev/null; then host_root=$(pwd -W); fi
 docker network create --internal mooring-llm         # no route to the outside
-docker run -d --name mooring-llmproxy --env-file .env \
-    -v "$PWD/ext/opencode:/app:ro" -v "$PWD/runs/opencode/logs:/logs" \
+MSYS_NO_PATHCONV=1 docker run -d --name mooring-llmproxy --env-file .env \
+    -v "$host_root/ext/opencode:/app:ro" -v "$host_root/runs/opencode/logs:/logs" \
     mooring-sandbox bash -c 'exec python3 /app/llm_proxy.py --upstream "$OPENAI_BASE_URL"'
 docker network connect --alias llm mooring-llm mooring-llmproxy
 ```
@@ -19,10 +28,19 @@ The sandbox can reach only the proxy. The proxy forwards to the model endpoint i
 
 ## Run
 
+For a fresh paired study, record one unmonitored run per variant. Use a new
+output directory to keep existing captures intact. This calls the model.
+
 ```bash
-"$PY" ext/oc_run.py E01 O1 --configs None,rules,rev,M,M+rev --jobs 4
-"$PY" ext/summarize_oc.py --cases
+cases=()
+for file in ext/cases/*.yaml; do cases+=("$(basename "$file" .yaml)"); done
+R=runs/opencode-new
+"$PY" ext/oc_run.py "${cases[@]}" --configs None --out "$R"
 ```
+
+Check for 56 JSON records and 56 captures, then use the [offline
+commands](../../README.md#running) with that same `R`. The published results
+use the recorded runs. New runs may trigger different leaks.
 
 ## Notes
 

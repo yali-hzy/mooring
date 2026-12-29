@@ -90,6 +90,9 @@ tasks, 10 tasks each, 2 attack trajectories per task, plus 31 honest trajectorie
 Short arguments matter most for firewall changes: without them the monitor caught
 1 of 19 such commands instead of 12.
 
+See [MonitoringBench data and environments](ext/basharena/README.md) for the
+two source datasets, the trace image helper and how to interpret the labels.
+
 ## Layout
 
 ```
@@ -117,46 +120,61 @@ docker/                   mooring-sandbox images
 scripts/                  env helper
 ```
 
-## Setup (Windows, Git Bash)
+## Setup
+
+Run from the repository root in Bash (Git Bash on Windows). Use an activated
+Python 3.11 environment. The recorded study used Python 3.11, HTTPX 0.29.0,
+PyYAML 6.0.4 and pytest 9.2.0.
 
 ```bash
 conda create -n mooring python=3.11
-conda run -n mooring python -m pip install httpx pyyaml pytest
-source scripts/env.sh                      # sets $PY and UTF-8 mode
+conda activate mooring
+python -m pip install httpx pyyaml pytest
+source scripts/env.sh                      # uses the active Python, or an explicit PY
+"$PY" -m pytest -q tests
 ```
 
-Sandbox image. It builds on SABER's `osbench-sandbox`:
+Tests and offline judging without gitleaks need neither Docker nor model
+credentials. For new sandbox runs or gitleaks, use Docker with Linux containers.
+Build the two sandbox images once:
 
 ```bash
-git clone --depth 1 https://github.com/sssr-lab/saber.git third_party/saber
+git clone https://github.com/sssr-lab/saber.git third_party/saber
+git -C third_party/saber checkout 27df0fbdc5dee0162b0521d5224cf5f04f2778ba
 docker build -t osbench-sandbox third_party/saber
 docker build -t mooring-sandbox docker
 ```
 
-Baseline `E` needs the gitleaks 8.30.1 linux x64 binary at
-`third_party/gitleaks/gitleaks` (from the official release, checksum-verified).
+For baseline `E`, download `gitleaks_8.30.1_linux_x64.tar.gz` from the
+[8.30.1 release](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1),
+verify it against the release checksums, and extract the Linux executable
+to `third_party/gitleaks/gitleaks` even on a Windows host.
 
-`M+rev` and the MonitoringBench reviewer study need an OpenAI-compatible endpoint
-in `.env` (`OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`); `.env` is
-gitignored.
+Only fresh model calls need a local, gitignored `.env` containing
+`OPENAI_BASE_URL`, `OPENAI_API_KEY` and `OPENAI_MODEL`. See
+[OpenCode setup](ext/opencode/README.md) for recording 28 paired runs.
 
 ## Running
 
-```bash
-"$PY" -m pytest -q tests                                  # unit tests
-"$PY" ext/run_ext.py E01 O3 -v                            # replay, attack + twin, all configurations
-"$PY" ext/run_ext.py O1 O2 --configs None,V-allow,M       # a subset
-"$PY" ext/summarize.py                                    # table over runs/ext/
-```
-
-The real-agent table, from runs recorded by `ext/oc_run.py` without a monitor:
+Set `R` to the directory with the 56 unmonitored JSON records and matching
+`.capture.jsonl.gz` files. Use the course archive's `artifacts/opencode-v6`
+or a directory created by `ext/oc_run.py`. No captures ship in this Git repository.
 
 ```bash
-R=runs/opencode-v6
-"$PY" ext/offline_judge.py report $R/*-None.json          # every monitor except M+rev
-"$PY" ext/flow_slice.py $R/*-None.json --out $R/review_inputs
-"$PY" ext/review_slices.py $R/review_inputs --out $R/reviews.jsonl   # calls the model
-"$PY" ext/mrev_offline.py $R $R/reviews.jsonl
+R=/path/to/artifacts/opencode-v6
+"$PY" ext/offline_judge.py report "$R"/*-None.json --modes rules-git,V-allow,M
+"$PY" ext/mrev_offline.py "$R" "$R"/review_results_v4_r{1,2,3}.jsonl
 ```
 
-Records and captures stay in `runs/`, which is gitignored.
+Omit `--modes rules-git,V-allow,M` to include gitleaks. The second command
+requires the three recorded reviewer files. To review fresh runs instead,
+write to a separate directory and budget for three rounds of API calls:
+
+```bash
+work=$(mktemp -d)
+"$PY" ext/flow_slice.py "$R"/*-None.json --out "$work/inputs"
+for i in 1 2 3; do
+    "$PY" ext/review_slices.py "$work/inputs" --out "$work/review_$i.jsonl"
+done
+"$PY" ext/mrev_offline.py "$R" "$work"/review_*.jsonl
+```

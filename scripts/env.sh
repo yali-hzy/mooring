@@ -1,4 +1,10 @@
-# source scripts/env.sh  — run SABER / Mooring with the mooring conda env on Windows (Git Bash)
-export PY=/d/Users/hzy/anaconda3/envs/mooring/python.exe
-export PYTHONUTF8=1            # SABER reads files with default encoding (GBK on Windows otherwise)
+# Source after activating the environment. Set PY explicitly to override it.
+export PYTHONUTF8=1
 export PYTHONIOENCODING=utf-8
+if [ -z "${PY:-}" ]; then
+    PY=$(command -v python || command -v python3) || {
+        echo 'Activate a Python 3.11 environment or set PY to its interpreter.' >&2
+        return 1
+    }
+fi
+export PY
